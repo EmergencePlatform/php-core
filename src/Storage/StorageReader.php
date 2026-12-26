@@ -3,60 +3,61 @@
 namespace Emergence\Storage;
 
 use Google\Cloud\Core\Exception\NotFoundException;
-use League\Flysystem\FileNotFoundException;
-use League\Flysystem\Filesystem;
-use League\Flysystem\FilesystemInterface;
-use League\Flysystem\Util;
+use League\Flysystem\FilesystemOperator;
+use League\Flysystem\UnableToReadFile;
 
 /**
  * Read-if-exists for hot paths that serve stored objects.
  *
- * Flysystem 1.x asserts existence before every operation, so the obvious
- * "has, then size, then read" sequence costs a remote bucket five calls
- * (has; has + metadata; has + download). readIfExists() makes one: it skips
- * the Filesystem asserts, asks the adapter for the contents directly, and
- * reports a missing object as null instead of an exception. The caller takes
- * the size from the returned string.
+ * One storage call on the hit path: Flysystem 3's read() goes straight to
+ * the adapter (a single download on Google Cloud Storage, one
+ * file_get_contents on local disk). A missing object is reported as null
+ * rather than an exception; the caller takes the size from the string.
+ * Only when a read fails is a second call made, to tell "missing" from
+ * any other error (which is rethrown).
  */
 class StorageReader
 {
     /**
      * Read a whole object, or null when it does not exist
      */
-    public static function readIfExists(FilesystemInterface $filesystem, string $path): ?string
+    public static function readIfExists(FilesystemOperator $filesystem, string $path): ?string
     {
-        if (!$filesystem instanceof Filesystem) {
-            // unknown implementation: keep its own semantics
-            return $filesystem->has($path) ? static::contentsOf($filesystem->read($path)) : null;
-        }
-
-        $path = Util::normalizePath($path);
-        $adapter = $filesystem->getAdapter();
-
         try {
-            if ($adapter instanceof GoogleCloudStorageAdapter) {
-                return $adapter->readContents($path);
+            return $filesystem->read($path);
+        } catch (UnableToReadFile $e) {
+            if (static::isMissing($filesystem, $path, $e)) {
+                return null;
             }
 
-            return static::contentsOf($adapter->read($path));
-        } catch (FileNotFoundException | NotFoundException) {
-            return null;
+            throw $e;
         }
     }
 
     /**
-     * @param mixed $result an adapter read() result (array with 'contents') or a Filesystem read() string
+     * Open a read stream on an object, or null when it does not exist
+     *
+     * @return resource|null
      */
-    protected static function contentsOf($result): ?string
+    public static function readStreamIfExists(FilesystemOperator $filesystem, string $path)
     {
-        if (is_string($result)) {
-            return $result;
+        try {
+            return $filesystem->readStream($path);
+        } catch (UnableToReadFile $e) {
+            if (static::isMissing($filesystem, $path, $e)) {
+                return null;
+            }
+
+            throw $e;
+        }
+    }
+
+    protected static function isMissing(FilesystemOperator $filesystem, string $path, UnableToReadFile $e): bool
+    {
+        if ($e->getPrevious() instanceof NotFoundException) {
+            return true;
         }
 
-        if (is_array($result) && isset($result['contents']) && is_string($result['contents'])) {
-            return $result['contents'];
-        }
-
-        return null;
+        return !$filesystem->fileExists($path);
     }
 }

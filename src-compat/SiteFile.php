@@ -111,19 +111,11 @@ class SiteFile
 
     public static function getByID($fileID): ?self
     {
-        $fs = Site::getFilesystem();
+        $entry = Emergence\Storage\FileEntry::stat(Site::getFilesystem(), (string) $fileID);
 
-        if (!$fs->has($fileID)) {
+        if ($entry === null || $entry['type'] != 'file') {
             return null;
         }
-
-        $entry = $fs->getMetadata($fileID);
-
-        if ($entry['type'] != 'file') {
-            return null;
-        }
-
-        $entry += League\Flysystem\Util::pathinfo($entry['path']);
 
         return new static($entry['basename'], $entry);
     }

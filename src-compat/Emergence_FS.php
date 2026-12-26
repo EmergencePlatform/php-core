@@ -82,7 +82,7 @@ class Emergence_FS
         // get files
         $files = [];
 
-        foreach (Site::getFilesystem()->listContents($path, true) as $entry) {
+        foreach (Emergence\Storage\FileEntry::listing(Site::getFilesystem(), (string) $path, true) as $entry) {
             if ($entry['type'] != 'file') {
                 continue;
             }
@@ -149,7 +149,7 @@ class Emergence_FS
         // search scope for matching files
         $files = [];
 
-        foreach (Site::getFilesystem()->listContents($scope, true) as $entry) {
+        foreach (Emergence\Storage\FileEntry::listing(Site::getFilesystem(), (string) $scope, true) as $entry) {
             if ($entry['type'] != 'file') {
                 continue;
             }
@@ -184,7 +184,7 @@ class Emergence_FS
             $path = implode('/', $path);
         }
 
-        foreach ($fs->listContents($path) as $child) {
+        foreach (Emergence\Storage\FileEntry::listing($fs, (string) $path) as $child) {
             $children[$child['basename']] =
                 $child['type'] == 'file'
                 ? new SiteFile($child['basename'], $child)

@@ -5,7 +5,7 @@ namespace Emergence\Tests\Storage;
 use Emergence\Storage\FilesystemFactory;
 use Emergence\Storage\GoogleCloudStorageAdapter;
 use InvalidArgumentException;
-use League\Flysystem\Adapter\Local as LocalAdapter;
+use League\Flysystem\Local\LocalFilesystemAdapter;
 use League\Flysystem\Filesystem;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -29,7 +29,10 @@ class FilesystemFactoryTest extends TestCase
         ]);
 
         $this->assertInstanceOf(Filesystem::class, $filesystem);
-        $this->assertInstanceOf(LocalAdapter::class, $filesystem->getAdapter());
+        $this->assertInstanceOf(LocalFilesystemAdapter::class, FilesystemFactory::createAdapterFromConfig([
+            'driver' => 'local',
+            'root' => sys_get_temp_dir().'/emergence-filesystem-factory-test',
+        ]));
     }
 
     public function testLocalDriverRequiresRoot(): void
@@ -73,15 +76,15 @@ class FilesystemFactoryTest extends TestCase
     #[DataProvider('gcsPrefixConfigProvider')]
     public function testCreatesGcsFilesystemWithNormalizedPrefix(array $prefixConfig, ?string $expectedPathPrefix): void
     {
-        $filesystem = FilesystemFactory::createFromConfig($prefixConfig + [
+        $config = $prefixConfig + [
             'driver' => 'gcs',
             'bucket' => 'example-bucket',
             'key_file' => $this->createPlaceholderKeyFile(),
-        ]);
+        ];
 
-        $this->assertInstanceOf(Filesystem::class, $filesystem);
+        $this->assertInstanceOf(Filesystem::class, FilesystemFactory::createFromConfig($config));
 
-        $adapter = $filesystem->getAdapter();
+        $adapter = FilesystemFactory::createAdapterFromConfig($config);
         $this->assertInstanceOf(GoogleCloudStorageAdapter::class, $adapter);
         $this->assertSame($expectedPathPrefix, $adapter->getPathPrefix());
     }
