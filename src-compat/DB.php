@@ -10,6 +10,12 @@ class DB
     protected static $_mysqli;
     protected static $_record_cache = [];
 
+    /** @var string|null time zone the open connection was set to */
+    protected static $_timezone;
+
+    /** @var string|null host/port/socket identity of the configured server */
+    protected static $_serverKey;
+
     // public static methods
     public static function escape($string)
     {
@@ -472,13 +478,7 @@ class DB
     public static function getMysqli()
     {
         if (!isset(self::$_mysqli)) {
-            $config = array_merge([
-                'host' => 'localhost',
-                'port' => 3306,
-                'socket' => null,
-                'username' => null,
-                'password' => null
-            ], Site::getConfig('database'));
+            $config = static::getConnectionConfig();
 
             // PHP >= 8.1 defaults mysqli to MYSQLI_REPORT_ERROR|MYSQLI_REPORT_STRICT;
             // restore errno-based error flow -- ActiveRecord's on-demand table
@@ -539,6 +539,12 @@ class DB
 
     /**
      * Sets timezone for connection to match current PHP default
+     *
+     * One statement per connection: the named zone is tried first and, when
+     * the server has no time zone tables (error 1298), the current UTC offset
+     * is used instead. Which of the two the server accepts is a property of
+     * the server, so it is remembered in the cache for later connections and
+     * for getTimezone(), which can then answer without connecting at all.
      */
     public static function syncTimezone(): void
     {
@@ -546,22 +552,91 @@ class DB
             return;
         }
 
-        $timezoneTestResult = DB::oneValue('SELECT CONVERT_TZ("2007-03-11 3:00:00", "US/Eastern", "US/Central")');
+        $namedTimezone = date_default_timezone_get();
+        $supportKey = static::getTimezoneSupportCacheKey($namedTimezone);
+        $namedSupported = Cache::rawFetch($supportKey);
 
-        if ($timezoneTestResult == '2007-03-11 01:00:00') {
-            // MySQL server support named timezones
-            $mysqlTimezone = date_default_timezone_get();
-        } else {
-            // use static timezone offset because MySQL doesn't have timezone tables loaded
-            $mysqlTimezone = date('P');
+        if ($namedSupported !== 'no') {
+            try {
+                self::nonQuery('SET time_zone = "%s"', self::escape($namedTimezone));
+                self::$_timezone = $namedTimezone;
+
+                if ($namedSupported !== 'yes') {
+                    Cache::rawStore($supportKey, 'yes');
+                }
+
+                return;
+            } catch (QueryException $e) {
+                // 1298: unknown or incorrect time zone (no time zone tables loaded)
+                if ((int) $e->getCode() !== 1298) {
+                    throw $e;
+                }
+
+                Cache::rawStore($supportKey, 'no');
+            }
         }
 
-        self::nonQuery(
-            'SET time_zone = "%s"',
-            self::escape($mysqlTimezone)
-        );
+        // use static timezone offset because MySQL doesn't have timezone tables loaded
+        $offsetTimezone = date('P');
+        self::nonQuery('SET time_zone = "%s"', self::escape($offsetTimezone));
+        self::$_timezone = $offsetTimezone;
     }
 
+    /**
+     * Get the time zone the connection runs in (as set by syncTimezone()):
+     * the PHP default zone's name when the server knows it, else its
+     * current UTC offset (e.g. "-05:00").
+     *
+     * Answers without connecting when the cache already knows whether the
+     * server accepts the named zone, so records served from cache can
+     * convert their timestamps without opening a connection.
+     */
+    public static function getTimezone(): string
+    {
+        $namedTimezone = date_default_timezone_get();
+
+        if (isset(self::$_mysqli) && self::$_timezone !== null) {
+            return self::$_timezone;
+        }
+
+        $namedSupported = Cache::rawFetch(static::getTimezoneSupportCacheKey($namedTimezone));
+
+        if ($namedSupported === 'yes') {
+            return $namedTimezone;
+        }
+
+        if ($namedSupported === 'no') {
+            return date('P');
+        }
+
+        self::getMysqli();
+
+        return self::$_timezone ?? date('P');
+    }
+
+    protected static function getTimezoneSupportCacheKey(string $timezone): string
+    {
+        if (self::$_serverKey === null) {
+            $config = static::getConnectionConfig();
+            self::$_serverKey = sprintf('%s:%s:%s', $config['host'], $config['port'], $config['socket'] ?? '');
+        }
+
+        return 'db-time-zone-support/'.self::$_serverKey.'/'.$timezone;
+    }
+
+    /**
+     * @return array<string,mixed>
+     */
+    protected static function getConnectionConfig(): array
+    {
+        return array_merge([
+            'host' => 'localhost',
+            'port' => 3306,
+            'socket' => null,
+            'username' => null,
+            'password' => null
+        ], Site::getConfig('database') ?? []);
+    }
 
     // API to suspend/resume query logging
     protected static $suspendCount = 0;
