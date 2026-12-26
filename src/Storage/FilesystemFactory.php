@@ -40,6 +40,10 @@ use League\Flysystem\FilesystemInterface;
  *         // account on GCE/Cloud Run, or GOOGLE_APPLICATION_CREDENTIALS)
  *         'key_file' => null,
  *     ]);
+ *
+ * GCS access tokens are kept in the framework Cache (CacheItemPool) when it
+ * persists across requests (APCu), instead of the client's per-request
+ * memory cache.
  */
 class FilesystemFactory
 {
@@ -95,6 +99,13 @@ class FilesystemFactory
 
         if (($keyFilePath = static::getStringOption($config, 'key_file')) !== null) {
             $clientConfig['keyFilePath'] = $keyFilePath;
+        }
+
+        // keep fetched access tokens across requests: the client's default
+        // in-memory cache dies with the request, so every request that
+        // touched the bucket first fetched a new token
+        if (\Cache::isPersistent()) {
+            $clientConfig['authCache'] = new CacheItemPool('storage-auth');
         }
 
         $client = new StorageClient($clientConfig);

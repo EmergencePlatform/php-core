@@ -2,6 +2,7 @@
 
 namespace Emergence\Storage;
 
+use Google\Cloud\Core\Exception\NotFoundException;
 use League\Flysystem\Config;
 use Superbalist\Flysystem\GoogleStorage\GoogleStorageAdapter;
 
@@ -43,6 +44,23 @@ class GoogleCloudStorageAdapter extends GoogleStorageAdapter
     public function setPathPrefix($prefix): void
     {
         parent::setPathPrefix(ltrim((string) $prefix, '\\/'));
+    }
+
+    /**
+     * Download an object's contents in one request, or null when it does
+     * not exist.
+     *
+     * The inherited read() follows the download with a metadata request
+     * (to fill in size, timestamp and type), and Filesystem::read() adds an
+     * existence check before it; this makes neither. See StorageReader.
+     */
+    public function readContents(string $path): ?string
+    {
+        try {
+            return $this->getObject($path)->downloadAsString();
+        } catch (NotFoundException) {
+            return null;
+        }
     }
 
     /**
