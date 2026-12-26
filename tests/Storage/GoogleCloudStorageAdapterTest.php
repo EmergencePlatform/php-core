@@ -3,10 +3,13 @@
 namespace Emergence\Tests\Storage;
 
 use Emergence\Storage\GoogleCloudStorageAdapter;
+use Emergence\Storage\StorageReader;
+use Google\Cloud\Core\Exception\NotFoundException;
 use Google\Cloud\Storage\Bucket;
 use Google\Cloud\Storage\StorageClient;
 use Google\Cloud\Storage\StorageObject;
 use League\Flysystem\Config;
+use League\Flysystem\Filesystem;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
@@ -79,6 +82,53 @@ class GoogleCloudStorageAdapterTest extends TestCase
         );
 
         $this->assertTrue($adapter->has('original/123.jpg'));
+    }
+
+    public function testReadContentsMakesOneDownloadAndNoMetadataRequest(): void
+    {
+        $object = $this->createMock(StorageObject::class);
+        $object->expects($this->never())->method('exists');
+        $object->expects($this->never())->method('info');
+        $object->expects($this->once())->method('downloadAsString')->willReturn('thumbnail bytes');
+
+        $bucket = $this->createMock(Bucket::class);
+        $bucket->expects($this->once())
+            ->method('object')
+            ->with('my-prefix/100x100/123.jpg')
+            ->willReturn($object);
+
+        $adapter = new GoogleCloudStorageAdapter($this->createMock(StorageClient::class), $bucket, 'my-prefix');
+
+        $this->assertSame('thumbnail bytes', $adapter->readContents('100x100/123.jpg'));
+    }
+
+    public function testReadContentsOfMissingObjectIsNull(): void
+    {
+        $object = $this->createMock(StorageObject::class);
+        $object->method('downloadAsString')->willThrowException(new NotFoundException('not found'));
+
+        $bucket = $this->createMock(Bucket::class);
+        $bucket->method('object')->willReturn($object);
+
+        $adapter = new GoogleCloudStorageAdapter($this->createMock(StorageClient::class), $bucket);
+
+        $this->assertNull($adapter->readContents('100x100/missing.jpg'));
+        $this->assertNull(StorageReader::readIfExists(new Filesystem($adapter), '100x100/missing.jpg'));
+    }
+
+    public function testStorageReaderUsesTheSingleDownload(): void
+    {
+        $object = $this->createMock(StorageObject::class);
+        $object->expects($this->never())->method('exists');
+        $object->expects($this->never())->method('info');
+        $object->expects($this->once())->method('downloadAsString')->willReturn('bytes');
+
+        $bucket = $this->createMock(Bucket::class);
+        $bucket->expects($this->once())->method('object')->willReturn($object);
+
+        $filesystem = new Filesystem(new GoogleCloudStorageAdapter($this->createMock(StorageClient::class), $bucket));
+
+        $this->assertSame('bytes', StorageReader::readIfExists($filesystem, '100x100/123.jpg'));
     }
 
     public function testPrefixedWriteAddressesObjectUnderPrefix(): void
