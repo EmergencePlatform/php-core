@@ -63,8 +63,11 @@ class Cache
         if (function_exists('apc_delete')) {
             return apc_delete($key);
         }
-        unset(static::$fallbackCache[$key]);
-        return true;
+        // report whether the key existed, as apcu_delete() does: callers
+        // use a successful delete as "this was the one stored value"
+        $existed = array_key_exists($key, self::$fallbackCache);
+        unset(self::$fallbackCache[$key]);
+        return $existed;
     }
 
     public static function rawExists($key): bool|array
@@ -89,7 +92,7 @@ class Cache
         if (!array_key_exists($key, static::$fallbackCache)) {
             static::$fallbackCache[$key] = 0;
         }
-        return ++static::$fallbackCache[$key];
+        return static::$fallbackCache[$key] += $step;
     }
 
     public static function rawDecrease($key, $step = 1)
@@ -103,7 +106,7 @@ class Cache
         if (!array_key_exists($key, static::$fallbackCache)) {
             static::$fallbackCache[$key] = 0;
         }
-        return --static::$fallbackCache[$key];
+        return static::$fallbackCache[$key] -= $step;
     }
 
     public static function getKeyPrefix(): string
