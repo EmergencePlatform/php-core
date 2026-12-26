@@ -16,6 +16,12 @@ class DB
     /** @var string|null host/port/socket identity of the configured server */
     protected static $_serverKey;
 
+    /** @var int writes through this process since it started serving the request */
+    protected static $_writeCount = 0;
+
+    /** @var array<string,int> per-table write counts, same lifetime */
+    protected static $_tableWriteCounts = [];
+
     // public static methods
     public static function escape($string)
     {
@@ -59,6 +65,7 @@ class DB
 
         // preprocess and execute query
         $result = self::getMysqli()->query($query);
+        self::noteWrite($query);
 
         // handle query error
         if ($result === false) {
@@ -80,6 +87,7 @@ class DB
 
         // preprocess and execute query
         $result = self::getMysqli()->multi_query($query);
+        self::noteWrite($query);
 
         // handle query error
         if ($result === false) {
@@ -107,6 +115,7 @@ class DB
 
         // execute query
         $result = self::getMysqli()->query($query);
+        self::noteWrite($query);
 
         // handle query error
         if ($result === false) {
@@ -637,6 +646,100 @@ class DB
             'password' => null
         ], Site::getConfig('database') ?? []);
     }
+
+    /**
+     * Count of write statements run through this class during the current
+     * request, overall or (with $table) ones that may have changed $table.
+     * A write whose table can't be parsed counts against every table.
+     *
+     * Callers that keep per-request copies of rows compare this before and
+     * after to tell whether their copy may be stale.
+     */
+    public static function getWriteGeneration(?string $table = null): int
+    {
+        if ($table === null) {
+            return self::$_writeCount;
+        }
+
+        return (self::$_tableWriteCounts[$table] ?? 0) + (self::$_tableWriteCounts['*'] ?? 0);
+    }
+
+    /**
+     * Token that changes whenever this instance writes to $table, kept in
+     * the shared cache so it outlives the request. Callers that cache rows
+     * of $table across requests include it in their cache keys: after any
+     * write (through any code path that uses this class) the old keys are
+     * no longer read and simply expire.
+     *
+     * The token lives in this instance's cache only: writes made by another
+     * instance, or by a process with its own cache (CLI), do not change it.
+     */
+    public static function getTableCacheGeneration(string $table): string
+    {
+        return static::getCacheGenerationToken('*').'.'.static::getCacheGenerationToken($table);
+    }
+
+    protected static function getCacheGenerationToken(string $table): string
+    {
+        $key = 'db-table-generation/'.$table;
+
+        if (!is_string($token = Cache::fetch($key))) {
+            $token = static::newCacheGenerationToken();
+            Cache::store($key, $token);
+        }
+
+        return $token;
+    }
+
+    protected static function newCacheGenerationToken(): string
+    {
+        return base_convert((string) hrtime(true), 10, 36).bin2hex(random_bytes(3));
+    }
+
+    /**
+     * Parse the table a write statement changes; null when the statement is
+     * not a write, '*' when it is a write whose table can't be told
+     */
+    public static function getWriteTable(string $query): ?string
+    {
+        $query = ltrim($query, " \t\n\r\0\x0B(");
+
+        if ($query === '' || preg_match('/^(SELECT|SHOW|DESCRIBE|DESC|EXPLAIN|SET|USE|START\s+TRANSACTION|BEGIN|COMMIT|SAVEPOINT|RELEASE|LOCK|UNLOCK|DO|HANDLER|CHECKSUM|ANALYZE|OPTIMIZE|CHECK)\b/i', $query)) {
+            return null;
+        }
+
+        // a WITH ... SELECT reads; a WITH ... UPDATE/DELETE writes somewhere
+        if (preg_match('/^WITH\b/i', $query)) {
+            return preg_match('/\b(UPDATE|DELETE|INSERT|REPLACE)\b/i', $query) ? '*' : null;
+        }
+
+        $table = '[`"]?([A-Za-z0-9_$]+)[`"]?';
+
+        if (
+            preg_match('/^(?:INSERT|REPLACE)(?:\s+(?:LOW_PRIORITY|DELAYED|HIGH_PRIORITY|IGNORE))*\s+(?:INTO\s+)?'.$table.'/i', $query, $matches)
+            || preg_match('/^DELETE(?:\s+(?:LOW_PRIORITY|QUICK|IGNORE))*\s+FROM\s+'.$table.'\s*(?:$|WHERE\b|ORDER\b|LIMIT\b|;)/i', $query, $matches)
+            || preg_match('/^TRUNCATE(?:\s+TABLE)?\s+'.$table.'/i', $query, $matches)
+            || preg_match('/^(?:CREATE|ALTER|DROP)\s+(?:TEMPORARY\s+)?TABLE\s+(?:IF\s+(?:NOT\s+)?EXISTS\s+)?'.$table.'/i', $query, $matches)
+            || preg_match('/^UPDATE(?:\s+(?:LOW_PRIORITY|IGNORE))*\s+'.$table.'(?:\s+(?:AS\s+)?[A-Za-z0-9_]+)?\s+SET\b/i', $query, $matches)
+        ) {
+            return $matches[1];
+        }
+
+        return '*';
+    }
+
+    protected static function noteWrite(string $query): void
+    {
+        if (null === ($table = static::getWriteTable($query))) {
+            return;
+        }
+
+        self::$_writeCount++;
+        self::$_tableWriteCounts[$table] = (self::$_tableWriteCounts[$table] ?? 0) + 1;
+
+        Cache::store('db-table-generation/'.$table, static::newCacheGenerationToken());
+    }
+
 
     // API to suspend/resume query logging
     protected static $suspendCount = 0;
