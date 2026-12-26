@@ -4,9 +4,34 @@ class Cache
 {
     private static $fallbackCache = [];
 
+    private static ?bool $apcuEnabled = null;
+
+    /**
+     * Whether APCu is loaded AND enabled for this SAPI. With the extension
+     * loaded but `apc.enable_cli=0` (the default) the CLI gets working
+     * apcu_* functions that store nothing, which would silently turn off the
+     * per-run fallback cache below; only use APCu when it actually stores.
+     */
+    public static function isApcuEnabled(): bool
+    {
+        return self::$apcuEnabled ??= function_exists('apcu_enabled') && apcu_enabled();
+    }
+
+    /**
+     * Whether stored values outlive the current request (APCu or APC) rather
+     * than living in the per-request fallback array
+     */
+    public static function isPersistent(): bool
+    {
+        if (static::isApcuEnabled()) {
+            return true;
+        }
+        return function_exists('apc_fetch');
+    }
+
     public static function rawFetch($key)
     {
-        if (function_exists('apcu_fetch')) {
+        if (static::isApcuEnabled()) {
             return apcu_fetch($key);
         }
         if (function_exists('apc_fetch')) {
@@ -20,11 +45,11 @@ class Cache
 
     public static function rawStore($key, $value, $ttl = 0)
     {
+        if (static::isApcuEnabled()) {
+            return apcu_store($key, $value, $ttl);
+        }
         if (function_exists('apc_store')) {
             return apc_store($key, $value, $ttl);
-        }
-        if (function_exists('apcu_store')) {
-            return apcu_store($key, $value, $ttl);
         }
         static::$fallbackCache[$key] = $value;
         return true;
@@ -32,19 +57,22 @@ class Cache
 
     public static function rawDelete($key)
     {
-        if (function_exists('apcu_delete')) {
+        if (static::isApcuEnabled()) {
             return apcu_delete($key);
         }
         if (function_exists('apc_delete')) {
             return apc_delete($key);
         }
-        unset(static::$fallbackCache[$key]);
-        return true;
+        // report whether the key existed, as apcu_delete() does: callers
+        // use a successful delete as "this was the one stored value"
+        $existed = array_key_exists($key, self::$fallbackCache);
+        unset(self::$fallbackCache[$key]);
+        return $existed;
     }
 
     public static function rawExists($key): bool|array
     {
-        if (function_exists('apcu_exists')) {
+        if (static::isApcuEnabled()) {
             return apcu_exists($key);
         }
         if (function_exists('apc_exists')) {
@@ -55,8 +83,8 @@ class Cache
 
     public static function rawIncrease($key, $step = 1)
     {
-        if (function_exists('apcu_inc')) {
-            return apcu_inc($key);
+        if (static::isApcuEnabled()) {
+            return apcu_inc($key, $step);
         }
         if (function_exists('apc_inc')) {
             return apc_inc($key, $step);
@@ -64,13 +92,13 @@ class Cache
         if (!array_key_exists($key, static::$fallbackCache)) {
             static::$fallbackCache[$key] = 0;
         }
-        return ++static::$fallbackCache[$key];
+        return static::$fallbackCache[$key] += $step;
     }
 
     public static function rawDecrease($key, $step = 1)
     {
-        if (function_exists('apcu_dec')) {
-            return apcu_dec($key);
+        if (static::isApcuEnabled()) {
+            return apcu_dec($key, $step);
         }
         if (function_exists('apc_dec')) {
             return apc_dec($key, $step);
@@ -78,7 +106,7 @@ class Cache
         if (!array_key_exists($key, static::$fallbackCache)) {
             static::$fallbackCache[$key] = 0;
         }
-        return --static::$fallbackCache[$key];
+        return static::$fallbackCache[$key] -= $step;
     }
 
     public static function getKeyPrefix(): string

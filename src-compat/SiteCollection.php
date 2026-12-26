@@ -70,19 +70,11 @@ class SiteCollection
 
     public static function getByID($collectionID): ?self
     {
-        $fs = Site::getFilesystem();
+        $entry = Emergence\Storage\FileEntry::stat(Site::getFilesystem(), (string) $collectionID);
 
-        if (!$fs->has($collectionID)) {
+        if ($entry === null || $entry['type'] != 'dir') {
             return null;
         }
-
-        $entry = $fs->getMetadata($collectionID);
-
-        if ($entry['type'] != 'dir') {
-            return null;
-        }
-
-        $entry += League\Flysystem\Util::pathinfo($entry['path']);
 
         return new static($entry['basename'], $entry);
     }
@@ -330,7 +322,7 @@ class SiteCollection
         // get root collections
         $collections = [];
 
-        foreach (Site::getFilesystem()->listContents() as $entry) {
+        foreach (Emergence\Storage\FileEntry::listing(Site::getFilesystem()) as $entry) {
             if ($entry['type'] != 'dir') {
                 continue;
             }

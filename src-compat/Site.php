@@ -136,7 +136,7 @@ class Site
         static::loadConfig(self::class);
 
         // load all bootstraps scripts
-        foreach (static::getFilesystem()->listContents('php-bootstraps') as $bootstrapFile) {
+        foreach (Emergence\Storage\FileEntry::listing(static::getFilesystem(), 'php-bootstraps') as $bootstrapFile) {
             if ($bootstrapFile['type'] == 'file' && $bootstrapFile['extension'] == 'php') {
                 require_once(static::$rootPath.'/site/'.$bootstrapFile['path']);
             }
@@ -418,10 +418,7 @@ class Site
         // retrieve from filesystem
         $fs = static::getFilesystem();
 
-        if ($fs->has($path)) {
-            $entry = $fs->getMetadata($path);
-            $entry += League\Flysystem\Util::pathinfo($entry['path']);
-
+        if (null !== ($entry = Emergence\Storage\FileEntry::stat($fs, (string) $path))) {
             return $entry['type'] == 'file'
                 ? new SiteFile($entry['basename'], $entry)
                 : new SiteCollection($entry['basename'], $entry);
@@ -512,7 +509,7 @@ class Site
 
 
         // look for composite config files first
-        $collectionContents = $fs->listContents("php-config/{$path}.config.d");
+        $collectionContents = Emergence\Storage\FileEntry::listing($fs, "php-config/{$path}.config.d");
 
         foreach ($collectionContents as $child) {
             if ($child['type'] == 'file' && $child['extension'] == 'php') {
@@ -743,7 +740,7 @@ class Site
         static $fs;
 
         if (!$fs) {
-            $fs = new League\Flysystem\Filesystem(new League\Flysystem\Adapter\Local(static::$rootPath.'/site'));
+            $fs = Emergence\Storage\FilesystemFactory::createLocal(static::$rootPath.'/site');
         }
 
         return $fs;

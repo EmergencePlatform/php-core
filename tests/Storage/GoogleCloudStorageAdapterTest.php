@@ -3,10 +3,15 @@
 namespace Emergence\Tests\Storage;
 
 use Emergence\Storage\GoogleCloudStorageAdapter;
+use Emergence\Storage\StorageReader;
+use Google\Cloud\Core\Exception\NotFoundException;
+use Google\Cloud\Core\Exception\ServiceException;
 use Google\Cloud\Storage\Bucket;
-use Google\Cloud\Storage\StorageClient;
 use Google\Cloud\Storage\StorageObject;
 use League\Flysystem\Config;
+use League\Flysystem\Filesystem;
+use League\Flysystem\UnableToReadFile;
+use League\Flysystem\Visibility;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
@@ -39,24 +44,7 @@ class GoogleCloudStorageAdapterTest extends TestCase
     #[DataProvider('prefixNormalizationProvider')]
     public function testConstructorNormalizesPathPrefix(?string $prefix, ?string $expectedPathPrefix): void
     {
-        $adapter = new GoogleCloudStorageAdapter(
-            $this->createMock(StorageClient::class),
-            $this->createMock(Bucket::class),
-            $prefix
-        );
-
-        $this->assertSame($expectedPathPrefix, $adapter->getPathPrefix());
-    }
-
-    #[DataProvider('prefixNormalizationProvider')]
-    public function testSetPathPrefixNormalizes(?string $prefix, ?string $expectedPathPrefix): void
-    {
-        $adapter = new GoogleCloudStorageAdapter(
-            $this->createMock(StorageClient::class),
-            $this->createMock(Bucket::class)
-        );
-
-        $adapter->setPathPrefix((string) $prefix);
+        $adapter = new GoogleCloudStorageAdapter($this->createMock(Bucket::class), $prefix);
 
         $this->assertSame($expectedPathPrefix, $adapter->getPathPrefix());
     }
@@ -72,25 +60,59 @@ class GoogleCloudStorageAdapterTest extends TestCase
             ->with('my-prefix/original/123.jpg')
             ->willReturn($object);
 
-        $adapter = new GoogleCloudStorageAdapter(
-            $this->createMock(StorageClient::class),
-            $bucket,
-            '/my-prefix' // deliberately denormalized
-        );
+        $adapter = new GoogleCloudStorageAdapter($bucket, '/my-prefix'); // deliberately denormalized
 
-        $this->assertTrue($adapter->has('original/123.jpg'));
+        $this->assertTrue($adapter->fileExists('original/123.jpg'));
     }
 
-    public function testPrefixedWriteAddressesObjectUnderPrefix(): void
+    public function testReadMakesOneDownloadAndNoMetadataRequest(): void
     {
         $object = $this->createMock(StorageObject::class);
-        $object->method('name')->willReturn('my-prefix/original/123.jpg');
-        $object->method('info')->willReturn([
-            'updated' => '2026-01-01T00:00:00Z',
-            'contentType' => 'image/jpeg',
-            'size' => 4,
-        ]);
+        $object->expects($this->never())->method('exists');
+        $object->expects($this->never())->method('info');
+        $object->expects($this->once())->method('downloadAsString')->willReturn('thumbnail bytes');
 
+        $bucket = $this->createMock(Bucket::class);
+        $bucket->expects($this->once())
+            ->method('object')
+            ->with('my-prefix/100x100/123.jpg')
+            ->willReturn($object);
+
+        $filesystem = new Filesystem(new GoogleCloudStorageAdapter($bucket, 'my-prefix'));
+
+        $this->assertSame('thumbnail bytes', StorageReader::readIfExists($filesystem, '100x100/123.jpg'));
+    }
+
+    public function testMissingObjectIsNullWithoutASecondCall(): void
+    {
+        $object = $this->createMock(StorageObject::class);
+        $object->expects($this->never())->method('exists');
+        $object->method('downloadAsString')->willThrowException(new NotFoundException('not found'));
+
+        $bucket = $this->createMock(Bucket::class);
+        $bucket->expects($this->once())->method('object')->willReturn($object);
+
+        $filesystem = new Filesystem(new GoogleCloudStorageAdapter($bucket));
+
+        $this->assertNull(StorageReader::readIfExists($filesystem, '100x100/missing.jpg'));
+    }
+
+    public function testOtherReadFailuresAreNotReportedAsMissing(): void
+    {
+        $object = $this->createMock(StorageObject::class);
+        $object->method('downloadAsString')->willThrowException(new ServiceException('forbidden', 403));
+        $object->method('exists')->willReturn(true);
+
+        $bucket = $this->createMock(Bucket::class);
+        $bucket->method('object')->willReturn($object);
+
+        $this->expectException(UnableToReadFile::class);
+
+        StorageReader::readIfExists(new Filesystem(new GoogleCloudStorageAdapter($bucket)), '100x100/123.jpg');
+    }
+
+    public function testPrefixedWriteAddressesObjectUnderPrefixWithoutAcl(): void
+    {
         $bucket = $this->createMock(Bucket::class);
         $bucket->expects($this->once())
             ->method('upload')
@@ -98,22 +120,30 @@ class GoogleCloudStorageAdapterTest extends TestCase
                 'data',
                 $this->callback(
                     static fn (array $options): bool => $options['name'] === 'my-prefix/original/123.jpg'
+                        && !array_key_exists('predefinedAcl', $options)
                 )
             )
-            ->willReturn($object);
+            ->willReturn($this->createMock(StorageObject::class));
 
-        $adapter = new GoogleCloudStorageAdapter(
-            $this->createMock(StorageClient::class),
-            $bucket,
-            'my-prefix/' // deliberately denormalized
-        );
+        $adapter = new GoogleCloudStorageAdapter($bucket, 'my-prefix/'); // deliberately denormalized
 
-        $result = $adapter->write('original/123.jpg', 'data', new Config());
+        $adapter->write('original/123.jpg', 'data', new Config());
+    }
 
-        $this->assertIsArray($result);
+    public function testExplicitVisibilityStillSendsAnAcl(): void
+    {
+        $bucket = $this->createMock(Bucket::class);
+        $bucket->expects($this->once())
+            ->method('upload')
+            ->with(
+                'data',
+                $this->callback(
+                    static fn (array $options): bool => ($options['predefinedAcl'] ?? null) === 'publicRead'
+                )
+            )
+            ->willReturn($this->createMock(StorageObject::class));
 
-        // callers keep addressing prefix-relative paths
-        $this->assertSame('original/123.jpg', $result['path']);
+        (new GoogleCloudStorageAdapter($bucket))->write('original/123.jpg', 'data', new Config(['visibility' => Visibility::PUBLIC]));
     }
 
     /**
@@ -125,14 +155,6 @@ class GoogleCloudStorageAdapterTest extends TestCase
     {
         $readObject = $this->createMock(StorageObject::class);
         $readObject->method('exists')->willReturn(true);
-
-        $writtenObject = $this->createMock(StorageObject::class);
-        $writtenObject->method('name')->willReturn('original/123.jpg');
-        $writtenObject->method('info')->willReturn([
-            'updated' => '2026-01-01T00:00:00Z',
-            'contentType' => 'image/jpeg',
-            'size' => 4,
-        ]);
 
         $bucket = $this->createMock(Bucket::class);
         $bucket->expects($this->once())
@@ -147,19 +169,13 @@ class GoogleCloudStorageAdapterTest extends TestCase
                     static fn (array $options): bool => $options['name'] === 'original/123.jpg'
                 )
             )
-            ->willReturn($writtenObject);
+            ->willReturn($this->createMock(StorageObject::class));
 
-        $adapter = new GoogleCloudStorageAdapter(
-            $this->createMock(StorageClient::class),
-            $bucket
-        );
+        $adapter = new GoogleCloudStorageAdapter($bucket);
 
         $this->assertNull($adapter->getPathPrefix());
-        $this->assertTrue($adapter->has('original/123.jpg'));
+        $this->assertTrue($adapter->fileExists('original/123.jpg'));
 
-        $result = $adapter->write('original/123.jpg', 'data', new Config());
-
-        $this->assertIsArray($result);
-        $this->assertSame('original/123.jpg', $result['path']);
+        $adapter->write('original/123.jpg', 'data', new Config());
     }
 }

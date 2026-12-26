@@ -57,7 +57,7 @@ parameters:
 		-
 			message: '#^Unsafe access to private property Cache\:\:\$fallbackCache through static\:\:\.$#'
 			identifier: staticClassAccess.privateProperty
-			count: 11
+			count: 10
 			path: src-compat/Cache.php
 
 		-
@@ -81,7 +81,7 @@ parameters:
 		-
 			message: '#^Loose comparison via "\=\=" is not allowed\.$#'
 			identifier: equal.notAllowed
-			count: 8
+			count: 7
 			path: src-compat/DB.php
 
 		-
