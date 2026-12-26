@@ -27,7 +27,8 @@
         "larapack/dd": "^1.1",
         "league/flysystem": "^1.1",
         "psr/log": "^1.1 || ^3.0",
-        "superbalist/flysystem-google-storage": "^7.2"
+        "superbalist/flysystem-google-storage": "^7.2",
+        "psr/cache": "^2.0 || ^3.0"
     },
     "require-dev": {
         "rector/rector": "^2.5",
