@@ -47,6 +47,43 @@ class FileEntryTest extends TestCase
         $this->assertIsInt($entry['timestamp']);
     }
 
+    /**
+     * @dataProvider provideImpossiblePaths
+     */
+    public function testStatOfAPathThatCannotExist(string $path): void
+    {
+        $this->assertNull(FileEntry::stat(FilesystemFactory::createLocal($this->root), $path));
+    }
+
+    /**
+     * @return iterable<string, array{string}>
+     */
+    public static function provideImpossiblePaths(): iterable
+    {
+        yield 'null byte' => ["README\0"];
+        yield 'line feed' => ["README\n"];
+        yield 'delete' => ["README\x7F"];
+        yield 'zero-width space' => ["README\u{200B}"];
+        yield 'control character in a directory name' => ["php-config\r/x"];
+        yield 'invalid UTF-8' => ["\xFF"];
+        yield 'above the root' => ['../README'];
+        yield 'above the root, backslashes' => ['php-config/..\\..\\..\\README'];
+    }
+
+    public function testStatOfAUnicodeName(): void
+    {
+        file_put_contents($this->root."/caf\u{e9} \u{65e5}.txt", 'x');
+
+        try {
+            $entry = FileEntry::stat(FilesystemFactory::createLocal($this->root), "caf\u{e9} \u{65e5}.txt");
+        } finally {
+            unlink($this->root."/caf\u{e9} \u{65e5}.txt");
+        }
+
+        $this->assertNotNull($entry);
+        $this->assertSame('file', $entry['type']);
+    }
+
     public function testStatOfADirectoryAndOfNothing(): void
     {
         $filesystem = FilesystemFactory::createLocal($this->root);

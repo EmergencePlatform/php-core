@@ -2,8 +2,10 @@
 
 namespace Emergence\Storage;
 
+use League\Flysystem\CorruptedPathDetected;
 use League\Flysystem\FileAttributes;
 use League\Flysystem\FilesystemOperator;
+use League\Flysystem\PathTraversalDetected;
 use League\Flysystem\StorageAttributes;
 
 /**
@@ -20,12 +22,26 @@ class FileEntry
      * Metadata of the file or directory at $path, or null when neither
      * exists
      *
+     * Flysystem refuses a path with control or invisible characters, invalid
+     * UTF-8, or `..` above the root. Nothing can exist there, and request
+     * URLs reach this unfiltered, so that is null too, not an exception.
+     *
      * @return array<string,mixed>|null
      */
     public static function stat(FilesystemOperator $filesystem, string $path): ?array
     {
-        $path = trim($path, '/');
+        try {
+            return static::statPath($filesystem, trim($path, '/'));
+        } catch (CorruptedPathDetected|PathTraversalDetected) {
+            return null;
+        }
+    }
 
+    /**
+     * @return array<string,mixed>|null
+     */
+    protected static function statPath(FilesystemOperator $filesystem, string $path): ?array
+    {
         if ($path !== '' && $filesystem->fileExists($path)) {
             return static::withPathInfo([
                 'type' => 'file',
